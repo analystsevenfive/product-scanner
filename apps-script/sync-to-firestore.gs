@@ -15,7 +15,9 @@
  * เขียนซ้ำแถวที่ไม่ได้เปลี่ยนเลย ไฟล์นี้เลยแบ่งเป็น 2 กลไกแทน:
  *
  *   1. onProductsEdited(e) — installable onEdit trigger, sync เฉพาะ "แถวที่เพิ่ง
- *      แก้" ทันทีที่มีคนพิมพ์ในชีท (ไม่กี่ writes ต่อครั้ง แทบไม่มีต้นทุน)
+ *      แก้" ทันทีที่มีคนพิมพ์ในชีท (ไม่กี่ writes ต่อครั้ง แทบไม่มีต้นทุน) ถ้า edit
+ *      ก้อนเดียวเกิน MAX_REALTIME_SYNC_ROWS แถว จะข้ามไปเลย (กันสคริปต์อื่น เช่น
+ *      ตัวรีเฟรชราคา เขียนทับทั้งตารางแล้วเผา quota หมดในทีเดียว)
  *   2. syncProductsToFirestore() — full sync ทั้ง 15,000 แถว ใช้เป็น safety net
  *      รันวันละครั้งพอ (เผื่อกรณี import/paste ข้อมูลจำนวนมากที่ onEdit ตรวจจับ
  *      ไม่ครบ หรือ trigger เคย fail) 15,000 writes/วัน ยังอยู่ใน free tier สบายๆ
@@ -43,6 +45,11 @@
  */
 var FIRESTORE_PROJECT_ID = "sevenfive-product-scanner";
 var PRODUCTS_SHEET_NAME = "Products";
+// ถ้า edit event เดียวครอบคลุมแถวเกินนี้ (เช่น สคริปต์อื่นเขียนทับทั้งตาราง
+// โดยไม่ตั้งใจ) ให้ข้าม real-time sync สำหรับ event นั้นไปเลย แล้วปล่อยให้
+// syncProductsToFirestore() รอบตี 3 จัดการแทน กัน Firestore free-tier
+// quota (20,000 writes/วัน) พังจาก edit ก้อนใหญ่ก้อนเดียว
+var MAX_REALTIME_SYNC_ROWS = 500;
 
 /** ตรวจจับตำแหน่งคอลัมน์จาก header แถวแรก — ใช้ร่วมกันทั้ง full sync และ row sync */
 function getProductColumns_(headers) {
@@ -168,6 +175,13 @@ function onProductsEdited(e) {
     var firstDataRow = Math.max(startRow, 2);
     var lastDataRow = startRow + numRows - 1;
     if (lastDataRow < firstDataRow) return;
+    if (lastDataRow - firstDataRow + 1 > MAX_REALTIME_SYNC_ROWS) {
+      Logger.log(
+        "ข้าม real-time sync: edit ครอบคลุม " + (lastDataRow - firstDataRow + 1) +
+        " แถว เกินเกณฑ์ " + MAX_REALTIME_SYNC_ROWS + " แถว (รอ full sync ตี 3 แทน)"
+      );
+      return;
+    }
 
     var lastCol = sheet.getLastColumn();
     var headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
