@@ -9,12 +9,14 @@
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://unpkg.com">
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Noto+Sans+Thai:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
-  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
+  <script defer src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <script defer src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
+  <script defer src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
+  <script defer src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
 
   <style>
     :root {
@@ -2042,19 +2044,24 @@
       }),
       aspectRatio: 1.777778,
       disableFlip: false,
-      formatsToSupport: [
-        Html5QrcodeSupportedFormats.QR_CODE,
-        Html5QrcodeSupportedFormats.CODE_128,
-        Html5QrcodeSupportedFormats.CODE_39,
-        Html5QrcodeSupportedFormats.CODE_93,
-        Html5QrcodeSupportedFormats.EAN_13,
-        Html5QrcodeSupportedFormats.EAN_8,
-        Html5QrcodeSupportedFormats.UPC_A,
-        Html5QrcodeSupportedFormats.UPC_E,
-        Html5QrcodeSupportedFormats.ITF,
-        Html5QrcodeSupportedFormats.CODABAR,
-        Html5QrcodeSupportedFormats.DATA_MATRIX
-      ]
+      // getter: html5-qrcode.js now loads with `defer`, so this must not
+      // resolve Html5QrcodeSupportedFormats until first accessed (post-DOMContentLoaded),
+      // not when SCAN_CONFIG itself is defined at parse time.
+      get formatsToSupport() {
+        return [
+          Html5QrcodeSupportedFormats.QR_CODE,
+          Html5QrcodeSupportedFormats.CODE_128,
+          Html5QrcodeSupportedFormats.CODE_39,
+          Html5QrcodeSupportedFormats.CODE_93,
+          Html5QrcodeSupportedFormats.EAN_13,
+          Html5QrcodeSupportedFormats.EAN_8,
+          Html5QrcodeSupportedFormats.UPC_A,
+          Html5QrcodeSupportedFormats.UPC_E,
+          Html5QrcodeSupportedFormats.ITF,
+          Html5QrcodeSupportedFormats.CODABAR,
+          Html5QrcodeSupportedFormats.DATA_MATRIX
+        ];
+      }
     };
 
     const elements = {};
@@ -2446,12 +2453,17 @@
           return;
         }
 
-        // 2. Firestore + stopCamera พร้อมกัน (~200ms เร็วขึ้น)
-        const [, firestoreResult] = await Promise.all([
-          stopCamera().catch(() => {}),
-          searchFromFirestore(sku)
-        ]);
+        // 2. เริ่ม Firestore + Apps Script + stopCamera พร้อมกันทั้งหมด
+        // (เดิมรอ Firestore จบก่อนค่อยยิง Apps Script ต่อ ทำให้เสียเวลาซ้ำซ้อน
+        // เวลา Firestore หา sku ไม่เจอหรือ error — ยิงคู่ขนานตัดเวลาที่เสียไปตรงนี้ทิ้ง)
+        stopCamera().catch(() => {});
+        const firestorePromise = searchFromFirestore(sku);
+        const appsScriptPromise = (API_URL && API_URL.endsWith("/exec"))
+          ? fetchFromAppsScript(sku)
+          : null;
+        if (appsScriptPromise) appsScriptPromise.catch(() => {}); // avoid unhandled rejection if Firestore wins first
 
+        const firestoreResult = await firestorePromise;
         if (firestoreResult && firestoreResult.found) {
           clientProductCache.set(sku, { data: firestoreResult, ts: Date.now() });
           showProduct(firestoreResult, options.source || "ค้นหาด้วย SKU");
@@ -2459,14 +2471,10 @@
           return;
         }
 
-        // 3. Fallback: Apps Script
-        if (API_URL && API_URL.endsWith("/exec")) {
+        // 3. Fallback: Apps Script (ยิงไปพร้อมกับ Firestore แล้วตั้งแต่ข้างบน)
+        if (appsScriptPromise) {
           setFeedback(`กำลังค้นหาจากฐานข้อมูลหลัก "${sku}"...`, "loading");
-          const requestUrl = `${API_URL}?sku=${encodeURIComponent(sku)}&t=${Date.now()}`;
-          const response = await fetch(requestUrl, { method: "GET", redirect: "follow", cache: "no-store" });
-          if (!response.ok) throw new Error(`API ตอบกลับ HTTP ${response.status}`);
-          const result = await response.json();
-          if (!result) throw new Error("API ไม่ส่งข้อมูลกลับมา");
+          const result = await appsScriptPromise;
           if (!result.found) {
             setFeedback(result.message || `ไม่พบสินค้ารหัส ${sku}`, "error");
             return;
@@ -2487,12 +2495,23 @@
       }
     }
 
+    async function fetchFromAppsScript(sku) {
+      const requestUrl = `${API_URL}?sku=${encodeURIComponent(sku)}&t=${Date.now()}`;
+      const response = await fetch(requestUrl, { method: "GET", redirect: "follow", cache: "no-store" });
+      if (!response.ok) throw new Error(`API ตอบกลับ HTTP ${response.status}`);
+      const result = await response.json();
+      if (!result) throw new Error("API ไม่ส่งข้อมูลกลับมา");
+      return result;
+    }
+
     // Query Firestore โดยตรง (SKU = document ID)
     async function searchFromFirestore(sku) {
       try {
         const db = getFirestore();
         if (!db) return null;
-        const docSnap = await db.collection("products").doc(encodeURIComponent(sku)).get();
+        // เอกสารใน Firestore ใช้ SKU ตัวพิมพ์ใหญ่เป็น doc id เสมอ (ดู apps-script/sync-to-firestore.gs)
+        const docId = encodeURIComponent(String(sku).trim().toUpperCase());
+        const docSnap = await db.collection("products").doc(docId).get();
         if (!docSnap.exists) return { found: false };
         const data = docSnap.data();
         return {
@@ -3150,8 +3169,12 @@
       appId: "1:23795689310:web:f0e43fcb6b720a80db91cf"
     };
 
-    if (window.firebase && !firebase.apps.length) {
-      firebase.initializeApp(firebaseConfig);
+    // firebase-app-compat.js loads with `defer`, so init must happen after
+    // DOMContentLoaded (see listener below), not at script parse time.
+    function initFirebase() {
+      if (window.firebase && !firebase.apps.length) {
+        firebase.initializeApp(firebaseConfig);
+      }
     }
 
     // Firestore lazy singleton
@@ -3199,6 +3222,7 @@
 
     // Initialize Login UI Event Listeners
     document.addEventListener("DOMContentLoaded", () => {
+      initFirebase();
       updateUserUI();
 
       checkLocationGuard();
