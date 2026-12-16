@@ -1200,17 +1200,23 @@
       return R * c;
     }
 
-    function checkGeofence(userLat, userLng) {
+    // ความคลาดเคลื่อนของ GPS สูงสุดที่ยอมนำมาหักลบจากระยะทาง (เมตร)
+    // ถ้าความแม่นยำแย่กว่านี้ (เช่น PC ที่ระบุตำแหน่งจาก IP) จะแจ้งว่าตำแหน่งไม่แม่นยำแทน
+    const GEO_MAX_ACCURACY_TOLERANCE = 1000;
+
+    function checkGeofence(userLat, userLng, accuracy) {
       if (!GEOFENCE_CONFIG.LOCATIONS || GEOFENCE_CONFIG.LOCATIONS.length === 0) {
         return { isInside: true, distance: 0, branch: null };
       }
 
+      const acc = Number.isFinite(accuracy) ? accuracy : 0;
+      const tolerance = Math.min(acc, GEO_MAX_ACCURACY_TOLERANCE);
       let minDistance = Infinity;
       let closestBranch = null;
 
       for (const loc of GEOFENCE_CONFIG.LOCATIONS) {
         const dist = calculateDistanceMeters(userLat, userLng, loc.lat, loc.lng);
-        if (dist <= loc.radius) {
+        if (dist - tolerance <= loc.radius) {
           return { isInside: true, distance: dist, branch: loc };
         }
         if (dist < minDistance) {
@@ -1219,7 +1225,26 @@
         }
       }
 
-      return { isInside: false, distance: minDistance, branch: closestBranch };
+      return {
+        isInside: false,
+        distance: minDistance,
+        branch: closestBranch,
+        inaccurate: acc > GEO_MAX_ACCURACY_TOLERANCE,
+        accuracy: acc
+      };
+    }
+
+    function formatMeters(m) {
+      return m >= 1000 ? `${(m / 1000).toFixed(2)} กิโลเมตร` : `${Math.round(m)} เมตร`;
+    }
+
+    function buildOutsideGeofenceMessage(result) {
+      const branchName = result.branch ? result.branch.name : "สาขาที่ใกล้ที่สุด";
+      if (result.inaccurate) {
+        return `ตำแหน่งที่อุปกรณ์ระบุได้ไม่แม่นยำ (คลาดเคลื่อนได้ถึง ${formatMeters(result.accuracy)}) ` +
+          `จึงยืนยันไม่ได้ว่าคุณอยู่ใน${branchName} กรุณาเปิด Wi-Fi/GPS หรือใช้งานผ่านมือถือ แล้วลองใหม่อีกครั้ง`;
+      }
+      return `คุณอยู่นอกพื้นที่สาขาที่กำหนด (ห่างจาก${branchName}ประมาณ ${formatMeters(result.distance)})`;
     }
 
     function showLocationModal(message) {
@@ -1258,7 +1283,7 @@
         (position) => {
           const userLat = position.coords.latitude;
           const userLng = position.coords.longitude;
-          const result = checkGeofence(userLat, userLng);
+          const result = checkGeofence(userLat, userLng, position.coords.accuracy);
 
           if (result.isInside) {
             isInsideGeofence = true;
@@ -1266,12 +1291,7 @@
             if (callback) callback(true);
           } else {
             isInsideGeofence = false;
-            const distText = result.distance >= 1000 
-              ? `${(result.distance / 1000).toFixed(2)} กิโลเมตร` 
-              : `${Math.round(result.distance)} เมตร`;
-            showLocationModal(
-              `คุณอยู่นอกพื้นที่สาขาที่กำหนด (ห่างจาก${result.branch ? result.branch.name : 'สาขาที่ใกล้ที่สุด'}ประมาณ ${distText})`
-            );
+            showLocationModal(buildOutsideGeofenceMessage(result));
             if (callback) callback(false);
           }
         },
@@ -1294,7 +1314,11 @@
 
       currentGeoWatchId = navigator.geolocation.watchPosition(
         (position) => {
-          const result = checkGeofence(position.coords.latitude, position.coords.longitude);
+          const result = checkGeofence(
+            position.coords.latitude,
+            position.coords.longitude,
+            position.coords.accuracy
+          );
 
           if (result.isInside) {
             isInsideGeofence = true;
@@ -1302,44 +1326,13 @@
           } else {
             isInsideGeofence = false;
             if (typeof stopCamera === "function") stopCamera();
-            const distText = result.distance >= 1000 
-              ? `${(result.distance / 1000).toFixed(2)} กิโลเมตร` 
-              : `${Math.round(result.distance)} เมตร`;
-            showLocationModal(
-              `คุณอยู่นอกพื้นที่สาขาที่กำหนด (ห่างจาก${result.branch ? result.branch.name : 'สาขาที่ใกล้ที่สุด'}ประมาณ ${distText})`
-            );
+            showLocationModal(buildOutsideGeofenceMessage(result));
           }
         },
         (err) => {
           console.warn("Location watch error:", err);
         },
         { enableHighAccuracy: true, maximumAge: 10000 }
-      );
-    }
-
-    function setCurrentLocationAsOffice() {
-      if (!navigator.geolocation) {
-        showToast("อุปกรณ์นี้ไม่รองรับระบบ GPS");
-        return;
-      }
-      showToast("กำลังดึงพิกัดตำแหน่งปัจจุบันของคุณ...");
-      navigator.geolocation.getCurrentPosition(
-        (position) => {
-          const lat = position.coords.latitude;
-          const lng = position.coords.longitude;
-          GEOFENCE_CONFIG.OFFICE_LAT = lat;
-          GEOFENCE_CONFIG.OFFICE_LNG = lng;
-          try {
-            localStorage.setItem("sevenfive_office_coords", JSON.stringify({ lat, lng }));
-          } catch (e) {}
-          isInsideGeofence = true;
-          closeLocationModal();
-          showToast(`กำหนดพิกัดอาคารสำเร็จ! (${lat.toFixed(5)}, ${lng.toFixed(5)})`);
-        },
-        (error) => {
-          showToast("ไม่สามารถระบุตำแหน่งได้ กรุณาเปิดใช้งาน GPS ในเบราว์เซอร์");
-        },
-        { enableHighAccuracy: true, timeout: 10000 }
       );
     }
 
