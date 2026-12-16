@@ -936,6 +936,11 @@
       }
     }
 
+    // ปัดราคาหลังหักส่วนลดขึ้นตามสูตร Excel ด้านล่างหรือไม่
+    // false = ใช้ราคาตามเปอร์เซ็นต์ตรงๆ (เช่น 6,900 ลด 50% = 3,450)
+    // true  = ปัดขึ้นตาม roundUpSpecialDiscount (เช่น 3,450 → 3,500)
+    const ROUND_UP_DISCOUNT_PRICE = false;
+
     // Excel formula: =IF(C15<999,ROUNDUP(C15,0),IF(C15<1000,ROUNDUP(C15,-1),IF(C15<100000,ROUNDUP(C15,-2),ROUNDUP(C15,-3))))
     function roundUpSpecialDiscount(val) {
       if (val < 999) {
@@ -974,7 +979,9 @@
       }
 
       const rawDiscountedExcl = currentRawPrice * (1 - pct / 100);
-      const discountedExcl = roundUpSpecialDiscount(rawDiscountedExcl);
+      const discountedExcl = ROUND_UP_DISCOUNT_PRICE
+        ? roundUpSpecialDiscount(rawDiscountedExcl)
+        : Math.round(rawDiscountedExcl * 100) / 100;
       const discountedIncl = Math.round(discountedExcl * 1.07);
       const baseVatPrice = currentVatPrice || Math.round(currentRawPrice * 1.07);
       const savedTotal = baseVatPrice - discountedIncl;
